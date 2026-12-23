@@ -8,7 +8,7 @@ pause_leakage_protection:
       required: true
       selector:
         entity:
-          domain: watercryst
+          integration: watercryst
     minutes:
       name: Minutes
       description: Number of minutes to pause leakage protection (1-4320)

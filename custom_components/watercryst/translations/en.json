@@ -8,6 +8,13 @@
           "api_key": "API Key",
           "device_name": "Device Name"
         }
+      },
+      "reauth_confirm": {
+        "title": "Reconnect WaterCryst",
+        "description": "Enter a new API key for the same BIOCAT device. The API does not provide a device identifier, so verify the key belongs to this device.",
+        "data": {
+          "api_key": "API Key"
+        }
       }
     },
     "error": {
@@ -17,6 +24,22 @@
     },
     "abort": {
       "already_configured": "Device is already configured"
+    }
+  },
+  "services": {
+    "pause_leakage_protection": {
+      "name": "Pause leakage protection",
+      "description": "Pause leakage protection for a specified duration.",
+      "fields": {
+        "entity_id": {
+          "name": "Entity",
+          "description": "An entity belonging to the WaterCryst device."
+        },
+        "minutes": {
+          "name": "Minutes",
+          "description": "Duration of the pause in minutes."
+        }
+      }
     }
   },
   "entity": {

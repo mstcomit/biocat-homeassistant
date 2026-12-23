@@ -1,105 +1,43 @@
-"""Config flow for WaterCryst BIOCAT integration."""
+"""Config flow for WaterCryst BIOCAT."""
+
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict, Optional
+from collections.abc import Mapping
+from typing import Any
+from uuid import uuid4
 
 import voluptuous as vol
 from homeassistant import config_entries
-from homeassistant.const import CONF_NAME
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResult
-from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.selector import TextSelector, TextSelectorConfig, TextSelectorType
 
-from .api import WaterCrystClient, WaterCrystAuthenticationError, WaterCrystConnectionError
+from .api import WaterCrystAPIError, WaterCrystAuthenticationError, WaterCrystClient
 from .const import CONF_API_KEY, CONF_DEVICE_NAME, DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
 
+API_KEY_SELECTOR = TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD))
 STEP_USER_DATA_SCHEMA = vol.Schema(
     {
-        vol.Required(CONF_API_KEY): str,
+        vol.Required(CONF_API_KEY): API_KEY_SELECTOR,
         vol.Required(CONF_DEVICE_NAME, default="BIOCAT"): str,
     }
 )
+REAUTH_SCHEMA = vol.Schema({vol.Required(CONF_API_KEY): API_KEY_SELECTOR})
 
 
-async def validate_input(hass: HomeAssistant, data: Dict[str, Any]) -> Dict[str, Any]:
-    """Validate the user input allows us to connect.
-
-    Data has the keys from STEP_USER_DATA_SCHEMA with values provided by the user.
-    """
-    session = async_get_clientsession(hass)
-    client = WaterCrystClient(data[CONF_API_KEY], session)
-
+async def validate_input(hass: HomeAssistant, api_key: str) -> None:
+    """Validate credentials and verify the state response."""
+    client = WaterCrystClient(api_key, async_get_clientsession(hass))
     try:
-        # Test the API key by trying multiple endpoints to validate connectivity
-        state = None
-        last_error = None
-        
-        # List of endpoints to try for validation (in order of preference)
-        validation_endpoints = [
-            ("get_state", "state"),
-            ("get_measurements_direct", "measurements/direct"),
-            ("get_total_consumption", "statistics/cumulative/total"),
-            ("get_daily_consumption", "statistics/cumulative/daily"),
-        ]
-        
-        for method_name, endpoint_name in validation_endpoints:
-            try:
-                _LOGGER.debug("Trying validation endpoint: %s", endpoint_name)
-                if method_name == "get_state":
-                    state = await client.get_state()
-                elif method_name == "get_measurements_direct":
-                    await client.get_measurements_direct()
-                elif method_name == "get_total_consumption":
-                    await client.get_total_consumption()
-                elif method_name == "get_daily_consumption":
-                    await client.get_daily_consumption()
-                
-                # If we get here, the API key is valid and at least one endpoint works
-                _LOGGER.info("Successfully validated API key using endpoint: %s", endpoint_name)
-                break
-                
-            except WaterCrystAuthenticationError:
-                # Authentication errors are definitive - don't try other endpoints
-                raise
-            except Exception as err:
-                last_error = err
-                _LOGGER.debug("Validation endpoint %s failed: %s", endpoint_name, err)
-                continue
-        else:
-            # All endpoints failed
-            _LOGGER.warning("All validation endpoints failed. Last error: %s", last_error)
-            if last_error is None:
-                raise CannotConnect("No endpoints responded successfully")
-            elif isinstance(last_error, WaterCrystConnectionError):
-                raise CannotConnect from last_error
-            elif "empty response" in str(last_error).lower():
-                # Empty responses might indicate device is not ready or endpoint not supported
-                # Log the issue but allow setup to continue
-                _LOGGER.warning(
-                    "API returned empty responses but authentication appears valid. "
-                    "Device may not be ready or may not support queried endpoints. "
-                    "Setup will continue - check entity states after configuration."
-                )
-            else:
-                # Re-raise the last error for other cases
-                raise last_error
-        
-        # Return info that you want to store in the config entry.
-        return {
-            "title": data[CONF_DEVICE_NAME],
-            "device_info": {
-                "online": state.get("online", False) if state else None,
-                "mode": state.get("mode", {}) if state else {},
-            }
-        }
-    except WaterCrystAuthenticationError as err:
-        raise InvalidAuth from err
-    except WaterCrystConnectionError as err:
-        raise CannotConnect from err
+        state = await client.get_state()
+        if not isinstance(state, dict) or not any(
+            key in state for key in ("online", "mode", "waterProtection")
+        ):
+            raise WaterCrystAPIError("The API returned an invalid state")
     finally:
         await client.close()
 
@@ -107,44 +45,63 @@ async def validate_input(hass: HomeAssistant, data: Dict[str, Any]) -> Dict[str,
 class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     """Handle a config flow for WaterCryst BIOCAT."""
 
-    VERSION = 1
+    VERSION = 2
 
-    async def async_step_user(
-        self, user_input: Optional[Dict[str, Any]] = None
-    ) -> FlowResult:
-        """Handle the initial step."""
-        if user_input is None:
-            return self.async_show_form(
-                step_id="user", data_schema=STEP_USER_DATA_SCHEMA
-            )
+    def _key_already_configured(self, api_key: str, exclude_entry_id: str | None = None) -> bool:
+        """Check duplicate credentials without exposing them in an identifier."""
+        return any(
+            entry.entry_id != exclude_entry_id and entry.data.get(CONF_API_KEY) == api_key
+            for entry in self._async_current_entries()
+        )
 
-        errors = {}
-
-        try:
-            info = await validate_input(self.hass, user_input)
-        except CannotConnect:
-            errors["base"] = "cannot_connect"
-        except InvalidAuth:
-            errors["base"] = "invalid_auth"
-        except Exception:  # pylint: disable=broad-except
-            _LOGGER.exception("Unexpected exception")
-            errors["base"] = "unknown"
-        else:
-            # Create a unique ID based on the API key (hashed for privacy)
-            unique_id = user_input[CONF_API_KEY][:8] + "..." + user_input[CONF_API_KEY][-8:]
-            await self.async_set_unique_id(unique_id)
-            self._abort_if_unique_id_configured()
-
-            return self.async_create_entry(title=info["title"], data=user_input)
-
+    async def async_step_user(self, user_input: dict[str, Any] | None = None) -> FlowResult:
+        """Configure a device."""
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            if self._key_already_configured(user_input[CONF_API_KEY]):
+                return self.async_abort(reason="already_configured")
+            try:
+                await validate_input(self.hass, user_input[CONF_API_KEY])
+            except WaterCrystAuthenticationError:
+                errors["base"] = "invalid_auth"
+            except WaterCrystAPIError:
+                errors["base"] = "cannot_connect"
+            except Exception:
+                _LOGGER.exception("Unexpected error validating WaterCryst credentials")
+                errors["base"] = "unknown"
+            else:
+                await self.async_set_unique_id(uuid4().hex)
+                return self.async_create_entry(
+                    title=user_input[CONF_DEVICE_NAME], data=user_input
+                )
         return self.async_show_form(
             step_id="user", data_schema=STEP_USER_DATA_SCHEMA, errors=errors
         )
 
+    async def async_step_reauth(self, entry_data: Mapping[str, Any]) -> FlowResult:
+        """Start reauthentication."""
+        return await self.async_step_reauth_confirm()
 
-class CannotConnect(HomeAssistantError):
-    """Error to indicate we cannot connect."""
-
-
-class InvalidAuth(HomeAssistantError):
-    """Error to indicate there is invalid auth."""
+    async def async_step_reauth_confirm(
+        self, user_input: dict[str, Any] | None = None
+    ) -> FlowResult:
+        """Replace an expired API key without replacing the entry."""
+        errors: dict[str, str] = {}
+        entry = self._get_reauth_entry()
+        if user_input is not None:
+            if self._key_already_configured(user_input[CONF_API_KEY], entry.entry_id):
+                return self.async_abort(reason="already_configured")
+            try:
+                await validate_input(self.hass, user_input[CONF_API_KEY])
+            except WaterCrystAuthenticationError:
+                errors["base"] = "invalid_auth"
+            except WaterCrystAPIError:
+                errors["base"] = "cannot_connect"
+            except Exception:
+                _LOGGER.exception("Unexpected error validating WaterCryst credentials")
+                errors["base"] = "unknown"
+            else:
+                return self.async_update_reload_and_abort(entry, data_updates=user_input)
+        return self.async_show_form(
+            step_id="reauth_confirm", data_schema=REAUTH_SCHEMA, errors=errors
+        )

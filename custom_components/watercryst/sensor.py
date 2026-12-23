@@ -32,6 +32,8 @@ from .const import (
 
 _LOGGER = logging.getLogger(__name__)
 
+PARALLEL_UPDATES = 0
+
 
 async def async_setup_entry(
     hass: HomeAssistant,
@@ -39,7 +41,7 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up WaterCryst sensor based on a config entry."""
-    data = hass.data[DOMAIN][config_entry.entry_id]
+    data = config_entry.runtime_data
     state_coordinator = data["state_coordinator"]
     measurements_coordinator = data["measurements_coordinator"]
     device_name = config_entry.data[CONF_DEVICE_NAME]
@@ -71,18 +73,21 @@ async def async_setup_entry(
 class WaterCrystSensorEntity(CoordinatorEntity, SensorEntity):
     """Base WaterCryst sensor entity."""
 
+    _attr_has_entity_name = True
+
     def __init__(self, coordinator, device_name: str, sensor_type: str):
         """Initialize the sensor."""
         super().__init__(coordinator)
         self._device_name = device_name
         self._sensor_type = sensor_type
-        self._attr_unique_id = f"{device_name}_{sensor_type}"
+        self._attr_unique_id = f"{coordinator.config_entry.entry_id}_{sensor_type}"
+        self._attr_translation_key = sensor_type
 
     @property
     def device_info(self) -> DeviceInfo:
         """Return the device info."""
         return DeviceInfo(
-            identifiers={(DOMAIN, self._device_name)},
+            identifiers={(DOMAIN, self.coordinator.config_entry.entry_id)},
             name=self._device_name,
             manufacturer=MANUFACTURER,
             model=MODEL,
@@ -95,7 +100,6 @@ class WaterCrystModeSensor(WaterCrystSensorEntity):
     def __init__(self, coordinator, device_name: str):
         """Initialize the mode sensor."""
         super().__init__(coordinator, device_name, "mode")
-        self._attr_name = f"{device_name} Mode"
         self._attr_icon = "mdi:state-machine"
 
     @property
@@ -111,7 +115,6 @@ class WaterCrystMicroleakageStateSensor(WaterCrystSensorEntity):
     def __init__(self, coordinator, device_name: str):
         """Initialize the microleakage state sensor."""
         super().__init__(coordinator, device_name, "ml_state")
-        self._attr_name = f"{device_name} Microleakage State"
         self._attr_icon = "mdi:magnify"
 
     @property
@@ -129,7 +132,6 @@ class WaterCrystTemperatureSensor(WaterCrystSensorEntity):
     def __init__(self, coordinator, device_name: str):
         """Initialize the temperature sensor."""
         super().__init__(coordinator, device_name, "water_temperature")
-        self._attr_name = f"{device_name} Water Temperature"
         self._attr_icon = ICON_WATER_TEMP
         self._attr_device_class = SensorDeviceClass.TEMPERATURE
         self._attr_native_unit_of_measurement = UnitOfTemperature.CELSIUS
@@ -147,7 +149,6 @@ class WaterCrystPressureSensor(WaterCrystSensorEntity):
     def __init__(self, coordinator, device_name: str):
         """Initialize the pressure sensor."""
         super().__init__(coordinator, device_name, "pressure")
-        self._attr_name = f"{device_name} Pressure"
         self._attr_icon = ICON_PRESSURE
         self._attr_device_class = SensorDeviceClass.PRESSURE
         self._attr_native_unit_of_measurement = UNIT_BAR
@@ -165,7 +166,6 @@ class WaterCrystFlowRateSensor(WaterCrystSensorEntity):
     def __init__(self, coordinator, device_name: str):
         """Initialize the flow rate sensor."""
         super().__init__(coordinator, device_name, "flow_rate")
-        self._attr_name = f"{device_name} Flow Rate"
         self._attr_icon = ICON_FLOW_RATE
         self._attr_device_class = SensorDeviceClass.VOLUME_FLOW_RATE
         self._attr_native_unit_of_measurement = UnitOfVolumeFlowRate.LITERS_PER_MINUTE
@@ -183,7 +183,6 @@ class WaterCrystLastTapVolumeSensor(WaterCrystSensorEntity):
     def __init__(self, coordinator, device_name: str):
         """Initialize the last tap volume sensor."""
         super().__init__(coordinator, device_name, "last_tap_volume")
-        self._attr_name = f"{device_name} Last Tap Volume"
         self._attr_icon = ICON_CONSUMPTION
         self._attr_device_class = SensorDeviceClass.VOLUME
         self._attr_native_unit_of_measurement = UnitOfVolume.LITERS
@@ -201,7 +200,6 @@ class WaterCrystLastTapDurationSensor(WaterCrystSensorEntity):
     def __init__(self, coordinator, device_name: str):
         """Initialize the last tap duration sensor."""
         super().__init__(coordinator, device_name, "last_tap_duration")
-        self._attr_name = f"{device_name} Last Tap Duration"
         self._attr_icon = "mdi:timer"
         self._attr_device_class = SensorDeviceClass.DURATION
         self._attr_native_unit_of_measurement = UnitOfTime.SECONDS
@@ -219,7 +217,6 @@ class WaterCrystDailyConsumptionSensor(WaterCrystSensorEntity):
     def __init__(self, coordinator, device_name: str):
         """Initialize the daily consumption sensor."""
         super().__init__(coordinator, device_name, "daily_consumption")
-        self._attr_name = f"{device_name} Daily Consumption"
         self._attr_icon = ICON_CONSUMPTION
         self._attr_device_class = SensorDeviceClass.VOLUME
         self._attr_native_unit_of_measurement = UnitOfVolume.LITERS
@@ -245,7 +242,6 @@ class WaterCrystTotalConsumptionSensor(WaterCrystSensorEntity):
     def __init__(self, coordinator, device_name: str):
         """Initialize the total consumption sensor."""
         super().__init__(coordinator, device_name, "total_consumption")
-        self._attr_name = f"{device_name} Total Consumption"
         self._attr_icon = ICON_CONSUMPTION
         self._attr_device_class = SensorDeviceClass.WATER
         self._attr_native_unit_of_measurement = UnitOfVolume.LITERS
@@ -271,7 +267,6 @@ class WaterCrystEventTitleSensor(WaterCrystSensorEntity):
     def __init__(self, coordinator, device_name: str):
         """Initialize the event title sensor."""
         super().__init__(coordinator, device_name, "event_title")
-        self._attr_name = f"{device_name} Event Title"
 
     @property
     def native_value(self) -> Optional[str]:
@@ -304,7 +299,6 @@ class WaterCrystEventDescriptionSensor(WaterCrystSensorEntity):
     def __init__(self, coordinator, device_name: str):
         """Initialize the event description sensor."""
         super().__init__(coordinator, device_name, "event_description")
-        self._attr_name = f"{device_name} Event Description"
 
     @property
     def native_value(self) -> Optional[str]:

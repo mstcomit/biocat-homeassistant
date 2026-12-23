@@ -1,32 +1,97 @@
 """The WaterCryst BIOCAT integration."""
 from __future__ import annotations
 
-import asyncio
 import logging
 from datetime import timedelta
-from typing import Any, Dict
+from typing import Any, Dict, TypedDict
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import ConfigEntryNotReady
+from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryError
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers import device_registry as dr, entity_registry as er
+from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers.typing import ConfigType
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
-from .api import WaterCrystClient, WaterCrystConnectionError, WaterCrystAPIError
+from .api import (
+    WaterCrystAPIError,
+    WaterCrystAuthenticationError,
+    WaterCrystClient,
+    WaterCrystConnectionError,
+    WaterCrystUnsupportedOperationError,
+)
 from .const import (
     CONF_API_KEY,
+    CONF_DEVICE_NAME,
     DOMAIN,
     PLATFORMS,
     UPDATE_INTERVAL,
     MEASUREMENTS_UPDATE_INTERVAL,
 )
-from .services import async_setup_services, async_unload_services
+from .services import async_setup_services
 
 _LOGGER = logging.getLogger(__name__)
 
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
-async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+
+class WaterCrystData(TypedDict):
+    """Objects belonging to one config entry."""
+
+    client: WaterCrystClient
+    state_coordinator: WaterCrystStateCoordinator
+    measurements_coordinator: WaterCrystMeasurementsCoordinator
+
+
+async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    """Preserve existing entity and device registry entries when changing IDs."""
+    if entry.version != 1:
+        return entry.version == 2
+
+    entity_registry = er.async_get(hass)
+    device_registry = dr.async_get(hass)
+    prefix = f"{entry.data[CONF_DEVICE_NAME]}_"
+    migrations = []
+    for entity in er.async_entries_for_config_entry(entity_registry, entry.entry_id):
+        if entity.unique_id.startswith(f"{entry.entry_id}_"):
+            continue
+        if not entity.unique_id.startswith(prefix):
+            raise ConfigEntryError(f"Cannot migrate entity {entity.entity_id}: unexpected unique ID")
+        new_id = f"{entry.entry_id}_{entity.unique_id[len(prefix):]}"
+        existing = entity_registry.async_get_entity_id(entity.domain, DOMAIN, new_id)
+        if existing and existing != entity.entity_id:
+            raise ConfigEntryError(f"Cannot migrate entity {entity.entity_id}: unique ID already exists")
+        migrations.append((entity.entity_id, new_id))
+
+    devices = dr.async_entries_for_config_entry(device_registry, entry.entry_id)
+    for device in devices:
+        old_id = (DOMAIN, entry.data[CONF_DEVICE_NAME])
+        if old_id in device.identifiers:
+            existing = device_registry.async_get_device(identifiers={(DOMAIN, entry.entry_id)})
+            if existing and existing.id != device.id:
+                raise ConfigEntryError("Cannot migrate WaterCryst device: identifier already exists")
+
+    for entity_id, new_id in migrations:
+        entity_registry.async_update_entity(entity_id, new_unique_id=new_id)
+    for device in devices:
+        old_id = (DOMAIN, entry.data[CONF_DEVICE_NAME])
+        if old_id in device.identifiers:
+            device_registry.async_update_device(
+                device.id,
+                new_identifiers=(device.identifiers - {old_id}) | {(DOMAIN, entry.entry_id)},
+            )
+    hass.config_entries.async_update_entry(entry, version=2, unique_id=entry.entry_id)
+    return True
+
+
+async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
+    """Register integration-wide services."""
+    await async_setup_services(hass)
+    return True
+
+
+async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry[WaterCrystData]) -> bool:
     """Set up WaterCryst BIOCAT from a config entry."""
     _LOGGER.debug("Setting up WaterCryst BIOCAT integration")
     session = async_get_clientsession(hass)
@@ -34,78 +99,31 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     # Create coordinators for different data types
     _LOGGER.debug("Creating coordinators")
-    state_coordinator = WaterCrystStateCoordinator(hass, client)
-    measurements_coordinator = WaterCrystMeasurementsCoordinator(hass, client)
+    state_coordinator = WaterCrystStateCoordinator(hass, entry, client)
+    measurements_coordinator = WaterCrystMeasurementsCoordinator(hass, entry, client)
 
-    # Fetch initial data so we have data when entities subscribe
-    # Use exponential backoff for resilient setup
-    _LOGGER.debug("Performing initial data refresh with retry logic")
-    
-    max_setup_retries = 3
-    base_delay = 2  # seconds
-    
-    for attempt in range(max_setup_retries):
-        try:
-            _LOGGER.debug("Setup attempt %d/%d", attempt + 1, max_setup_retries)
-            
-            # Try state coordinator first
-            await state_coordinator.async_config_entry_first_refresh()
-            _LOGGER.debug("State coordinator first refresh completed")
-            
-            # Try measurements coordinator
-            try:
-                await measurements_coordinator.async_config_entry_first_refresh()
-                _LOGGER.debug("Measurements coordinator first refresh completed")
-            except UpdateFailed as err:
-                # Measurements might not be available on all devices
-                if "empty response" in str(err).lower() or "not supported" in str(err).lower():
-                    _LOGGER.warning("Measurements coordinator failed (device may not support this): %s", err)
-                    # Continue setup without measurements for now
-                else:
-                    raise
-            
-            # If we get here, setup was successful
-            break
-            
-        except UpdateFailed as err:
-            if attempt < max_setup_retries - 1:
-                delay = base_delay * (2 ** attempt)  # Exponential backoff
-                _LOGGER.warning(
-                    "Initial data refresh failed on attempt %d/%d: %s - retrying in %d seconds", 
-                    attempt + 1, max_setup_retries, err, delay
-                )
-                await asyncio.sleep(delay)
-            else:
-                _LOGGER.error("Initial data refresh failed after %d attempts: %s", max_setup_retries, err)
-                raise ConfigEntryNotReady from err
-
-    hass.data.setdefault(DOMAIN, {})
-    hass.data[DOMAIN][entry.entry_id] = {
-        "client": client,
-        "state_coordinator": state_coordinator,
-        "measurements_coordinator": measurements_coordinator,
-    }
-
-    # Set up all platforms
-    _LOGGER.debug("Setting up platforms: %s", PLATFORMS)
-    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
-
-    # Set up services
-    _LOGGER.debug("Setting up services")
-    await async_setup_services(hass)
+    try:
+        await state_coordinator.async_config_entry_first_refresh()
+        # Measurements are optional on some models; their entities remain unavailable.
+        await measurements_coordinator.async_refresh()
+        entry.runtime_data = {
+            "client": client,
+            "state_coordinator": state_coordinator,
+            "measurements_coordinator": measurements_coordinator,
+        }
+        await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    except BaseException:
+        await client.close()
+        raise
 
     _LOGGER.info("WaterCryst BIOCAT integration setup completed successfully")
     return True
 
 
-async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry[WaterCrystData]) -> bool:
     """Unload a config entry."""
-    # Unload services
-    await async_unload_services(hass)
-    
     if unload_ok := await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
-        data = hass.data[DOMAIN].pop(entry.entry_id)
-        await data["client"].close()
+        await entry.runtime_data["client"].close()
 
     return unload_ok
 
@@ -113,11 +131,12 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 class WaterCrystStateCoordinator(DataUpdateCoordinator):
     """Class to manage fetching WaterCryst device state data."""
 
-    def __init__(self, hass: HomeAssistant, client: WaterCrystClient) -> None:
+    def __init__(self, hass: HomeAssistant, entry: ConfigEntry, client: WaterCrystClient) -> None:
         """Initialize the state coordinator."""
         super().__init__(
             hass,
             _LOGGER,
+            config_entry=entry,
             name="WaterCryst State",
             update_interval=timedelta(seconds=UPDATE_INTERVAL),
         )
@@ -129,24 +148,28 @@ class WaterCrystStateCoordinator(DataUpdateCoordinator):
             _LOGGER.debug("Fetching device state from WaterCryst API")
             # Get device state and consumption data
             state = await self.client.get_state()
-            _LOGGER.debug("Successfully fetched state: %s", state)
             
-            # Also fetch consumption statistics
-            try:
-                _LOGGER.debug("Fetching consumption statistics")
-                daily_consumption = await self.client.get_daily_consumption()
-                total_consumption = await self.client.get_total_consumption()
-                state["daily_consumption"] = daily_consumption
-                state["total_consumption"] = total_consumption
-                _LOGGER.debug("Successfully fetched consumption data: daily=%s, total=%s", daily_consumption, total_consumption)
-            except WaterCrystAPIError as err:
-                # Some devices might not support consumption endpoints
-                _LOGGER.warning("Consumption data not available for this device: %s", err)
-                state["daily_consumption"] = None
-                state["total_consumption"] = None
+            # Consumption endpoints are optional and can differ by device.
+            for key, fetch in (
+                ("daily_consumption", self.client.get_daily_consumption),
+                ("total_consumption", self.client.get_total_consumption),
+            ):
+                try:
+                    state[key] = await fetch()
+                except WaterCrystAuthenticationError as err:
+                    raise ConfigEntryAuthFailed from err
+                except WaterCrystUnsupportedOperationError as err:
+                    _LOGGER.debug("%s is not supported by this device: %s", key, err)
+                    state[key] = None
+                except WaterCrystAPIError as err:
+                    _LOGGER.warning("Unable to fetch %s: %s", key, err)
+                    state[key] = None
 
-            _LOGGER.debug("Final coordinator state data: %s", state)
             return state
+        except ConfigEntryAuthFailed:
+            raise
+        except WaterCrystAuthenticationError as err:
+            raise ConfigEntryAuthFailed from err
         except WaterCrystConnectionError as err:
             _LOGGER.error("Error communicating with WaterCryst API: %s", err)
             raise UpdateFailed(f"Error communicating with API: {err}") from err
@@ -158,19 +181,17 @@ class WaterCrystStateCoordinator(DataUpdateCoordinator):
             else:
                 _LOGGER.error("API error during state fetch: %s", err)
                 raise UpdateFailed(f"API error: {err}") from err
-        except Exception as err:
-            _LOGGER.error("Unexpected error in state coordinator: %s", err)
-            raise UpdateFailed(f"Unexpected error: {err}") from err
 
 
 class WaterCrystMeasurementsCoordinator(DataUpdateCoordinator):
     """Class to manage fetching WaterCryst measurements data."""
 
-    def __init__(self, hass: HomeAssistant, client: WaterCrystClient) -> None:
+    def __init__(self, hass: HomeAssistant, entry: ConfigEntry, client: WaterCrystClient) -> None:
         """Initialize the measurements coordinator."""
         super().__init__(
             hass,
             _LOGGER,
+            config_entry=entry,
             name="WaterCryst Measurements",
             update_interval=timedelta(seconds=MEASUREMENTS_UPDATE_INTERVAL),
         )
@@ -182,8 +203,9 @@ class WaterCrystMeasurementsCoordinator(DataUpdateCoordinator):
             _LOGGER.debug("Fetching measurements data from WaterCryst API")
             # Use direct measurements endpoint (newer devices)
             measurements = await self.client.get_measurements_direct()
-            _LOGGER.debug("Successfully fetched direct measurements: %s", measurements)
             return measurements
+        except WaterCrystAuthenticationError as err:
+            raise ConfigEntryAuthFailed from err
         except WaterCrystConnectionError as err:
             _LOGGER.error("Error communicating with WaterCryst API (measurements): %s", err)
             raise UpdateFailed(f"Error communicating with API: {err}") from err
@@ -195,6 +217,3 @@ class WaterCrystMeasurementsCoordinator(DataUpdateCoordinator):
             else:
                 _LOGGER.error("API error during measurements fetch: %s", err)
                 raise UpdateFailed(f"Measurements API error: {err}") from err
-        except Exception as err:
-            _LOGGER.error("Unexpected error in measurements coordinator: %s", err)
-            raise UpdateFailed(f"Unexpected error: {err}") from err

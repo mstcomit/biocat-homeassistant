@@ -32,6 +32,10 @@ class WaterCrystRateLimitError(WaterCrystAPIError):
     """Exception to indicate rate limit exceeded."""
 
 
+class WaterCrystUnsupportedOperationError(WaterCrystAPIError):
+    """Exception to indicate that an API operation is not supported."""
+
+
 class WaterCrystClient:
     """WaterCryst BIOCAT API client."""
 
@@ -68,7 +72,9 @@ class WaterCrystClient:
         
         for attempt in range(max_retries):
             try:
-                async with session.get(url, params=params, headers=headers) as response:
+                async with session.get(
+                    url, params=params, headers=headers, timeout=ClientTimeout(total=API_TIMEOUT)
+                ) as response:
                     if response.status == 200:
                         # Get response details for debugging
                         content_length = response.headers.get('content-length')
@@ -86,7 +92,6 @@ class WaterCrystClient:
                         # Check if response is truly empty
                         if not text or text.strip() == "":
                             if allow_empty:
-                                _LOGGER.warning("API endpoint %s returned empty response but empty responses are allowed", endpoint)
                                 return {}
                             
                             error_msg = f"API endpoint {endpoint} returned empty response (attempt {attempt + 1}/{max_retries})"
@@ -102,7 +107,7 @@ class WaterCrystClient:
                             try:
                                 return json.loads(text)
                             except json.JSONDecodeError as e:
-                                error_msg = f"API endpoint {endpoint} returned invalid JSON: {text[:200]}"
+                                error_msg = f"API endpoint {endpoint} returned invalid JSON"
                                 if attempt < max_retries - 1:
                                     _LOGGER.warning("%s - retrying in 2 seconds", error_msg)
                                     await asyncio.sleep(2)
@@ -112,7 +117,7 @@ class WaterCrystClient:
                         else:
                             # For non-JSON responses, check if they look like error messages
                             if text.lower().startswith('error') or text.lower().startswith('<!doctype'):
-                                error_msg = f"API endpoint {endpoint} returned error response: {text[:200]}"
+                                error_msg = f"API endpoint {endpoint} returned an error response"
                                 if attempt < max_retries - 1:
                                     _LOGGER.warning("%s - retrying in 2 seconds", error_msg)
                                     await asyncio.sleep(2)
@@ -134,10 +139,9 @@ class WaterCrystClient:
                     elif response.status == 429:
                         raise WaterCrystRateLimitError("API rate limit exceeded")
                     elif response.status == 400:
-                        raise WaterCrystAPIError("Operation not supported")
+                        raise WaterCrystUnsupportedOperationError("Operation not supported")
                     else:
-                        text = await response.text()
-                        error_msg = f"API request failed with status {response.status}: {text}"
+                        error_msg = f"API request failed with status {response.status}"
                         if attempt < max_retries - 1 and response.status >= 500:
                             _LOGGER.warning("%s - retrying in 2 seconds", error_msg)
                             await asyncio.sleep(2)
@@ -145,7 +149,7 @@ class WaterCrystClient:
                         else:
                             raise WaterCrystAPIError(error_msg)
                             
-            except ClientError as err:
+            except (ClientError, TimeoutError) as err:
                 last_exception = WaterCrystConnectionError(f"Connection error: {err}")
                 if attempt < max_retries - 1:
                     _LOGGER.warning("Connection error on attempt %d/%d: %s - retrying in 2 seconds", attempt + 1, max_retries, err)
@@ -156,14 +160,6 @@ class WaterCrystClient:
             except WaterCrystAPIError:
                 # Don't retry API errors (except the ones we handled above)
                 raise
-            except Exception as err:
-                last_exception = WaterCrystAPIError(f"Unexpected error: {err}")
-                if attempt < max_retries - 1:
-                    _LOGGER.warning("Unexpected error on attempt %d/%d: %s - retrying in 2 seconds", attempt + 1, max_retries, err)
-                    await asyncio.sleep(2)
-                    continue
-                else:
-                    raise last_exception from err
         
         # This should never be reached, but just in case
         if last_exception:
@@ -182,13 +178,15 @@ class WaterCrystClient:
         
         for attempt in range(max_retries):
             try:
-                async with session.get(url, params=params, headers=headers) as response:
+                async with session.get(
+                    url, params=params, headers=headers, timeout=ClientTimeout(total=API_TIMEOUT)
+                ) as response:
                     if response.status == 200:
                         text = await response.text()
                         
                         _LOGGER.debug(
-                            "API raw response for %s: status=%d, text_length=%d, text='%s', attempt=%d", 
-                            endpoint, response.status, len(text), text[:100], attempt + 1
+                            "API raw response for %s: status=%d, text_length=%d, attempt=%d",
+                            endpoint, response.status, len(text), attempt + 1
                         )
                         
                         # Check if response is empty
@@ -215,10 +213,9 @@ class WaterCrystClient:
                     elif response.status == 429:
                         raise WaterCrystRateLimitError("API rate limit exceeded")
                     elif response.status == 400:
-                        raise WaterCrystAPIError("Operation not supported")
+                        raise WaterCrystUnsupportedOperationError("Operation not supported")
                     else:
-                        text = await response.text()
-                        error_msg = f"API request failed with status {response.status}: {text}"
+                        error_msg = f"API request failed with status {response.status}"
                         if attempt < max_retries - 1 and response.status >= 500:
                             _LOGGER.warning("%s - retrying in 2 seconds", error_msg)
                             await asyncio.sleep(2)
@@ -226,7 +223,7 @@ class WaterCrystClient:
                         else:
                             raise WaterCrystAPIError(error_msg)
                             
-            except ClientError as err:
+            except (ClientError, TimeoutError) as err:
                 last_exception = WaterCrystConnectionError(f"Connection error: {err}")
                 if attempt < max_retries - 1:
                     _LOGGER.warning("Connection error on attempt %d/%d: %s - retrying in 2 seconds", attempt + 1, max_retries, err)
@@ -237,14 +234,6 @@ class WaterCrystClient:
             except WaterCrystAPIError:
                 # Don't retry API errors (except the ones we handled above)
                 raise
-            except Exception as err:
-                last_exception = WaterCrystAPIError(f"Unexpected error: {err}")
-                if attempt < max_retries - 1:
-                    _LOGGER.warning("Unexpected error on attempt %d/%d: %s - retrying in 2 seconds", attempt + 1, max_retries, err)
-                    await asyncio.sleep(2)
-                    continue
-                else:
-                    raise last_exception from err
         
         # This should never be reached, but just in case
         if last_exception:
@@ -265,7 +254,7 @@ class WaterCrystClient:
         except WaterCrystAuthenticationError:
             # Re-raise authentication errors
             raise
-        except Exception:
+        except WaterCrystAPIError:
             # All other errors indicate connectivity issues
             return False
 
@@ -289,54 +278,60 @@ class WaterCrystClient:
     async def get_daily_consumption(self) -> float:
         """Get total water consumption today in liters."""
         result = await self._request_raw("statistics/cumulative/daily")
-        return float(result) if isinstance(result, (int, float, str)) else 0.0
+        try:
+            return float(result)
+        except ValueError as err:
+            raise WaterCrystAPIError("Invalid daily consumption response") from err
 
     async def get_total_consumption(self) -> float:
         """Get total water consumption since installation in liters."""
         result = await self._request_raw("statistics/cumulative/total")
-        return float(result) if isinstance(result, (int, float, str)) else 0.0
+        try:
+            return float(result)
+        except ValueError as err:
+            raise WaterCrystAPIError("Invalid total consumption response") from err
 
     # Absence mode
     async def enable_absence_mode(self) -> Dict[str, Any]:
         """Enable absence mode."""
-        return await self._request("absence/enable")
+        return await self._request("absence/enable", max_retries=1, allow_empty=True)
 
     async def disable_absence_mode(self) -> Dict[str, Any]:
         """Disable absence mode."""
-        return await self._request("absence/disable")
+        return await self._request("absence/disable", max_retries=1, allow_empty=True)
 
     # Leakage protection
     async def pause_leakage_protection(self, minutes: int) -> Dict[str, Any]:
         """Pause leakage protection for specified minutes (1-4320)."""
         if not 1 <= minutes <= 4320:
             raise ValueError("Minutes must be between 1 and 4320")
-        return await self._request("leakageprotection/pause", {"minutes": minutes})
+        return await self._request("leakageprotection/pause", {"minutes": minutes}, max_retries=1, allow_empty=True)
 
     async def unpause_leakage_protection(self) -> Dict[str, Any]:
         """Unpause leakage protection."""
-        return await self._request("leakageprotection/unpause")
+        return await self._request("leakageprotection/unpause", max_retries=1, allow_empty=True)
 
     # Water supply
     async def open_water_supply(self) -> Dict[str, Any]:
         """Open water supply."""
-        return await self._request("watersupply/open")
+        return await self._request("watersupply/open", max_retries=1, allow_empty=True)
 
     async def close_water_supply(self) -> Dict[str, Any]:
         """Close water supply."""
-        return await self._request("watersupply/close")
+        return await self._request("watersupply/close", max_retries=1, allow_empty=True)
 
     # Tests and maintenance
     async def start_self_test(self) -> Dict[str, Any]:
         """Start self test."""
-        return await self._request("selftest")
+        return await self._request("selftest", max_retries=1, allow_empty=True)
 
     async def start_microleakage_measurement(self) -> Dict[str, Any]:
         """Start micro-leakage measurement."""
-        return await self._request("mlmeasurement/start")
+        return await self._request("mlmeasurement/start", max_retries=1, allow_empty=True)
 
     async def acknowledge_event(self) -> Dict[str, Any]:
         """Acknowledge the current device event."""
-        return await self._request("ackevent")
+        return await self._request("ackevent", max_retries=1, allow_empty=True)
 
     # Utility methods
     @staticmethod
@@ -348,6 +343,19 @@ class WaterCrystClient:
             return datetime.fromisoformat(dt_string.replace("Z", "+00:00"))
         except ValueError:
             return None
+
+    @staticmethod
+    def leakage_protection_active(water_protection: Optional[Dict[str, Any]]) -> Optional[bool]:
+        """Return the protection state, or None when the state is unknown."""
+        if water_protection is None:
+            return None
+        pause_until = water_protection.get("pauseLeakageProtectionUntilUTC")
+        if not pause_until:
+            return True
+        pause_datetime = WaterCrystClient.parse_datetime(pause_until)
+        if pause_datetime is None:
+            return None
+        return datetime.now(pause_datetime.tzinfo) > pause_datetime
 
     @staticmethod
     def get_mode_name(mode_id: str) -> str:

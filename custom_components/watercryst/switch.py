@@ -2,12 +2,12 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime
 from typing import Any, Optional
 
 from homeassistant.components.switch import SwitchEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
@@ -24,6 +24,8 @@ from .const import (
 
 _LOGGER = logging.getLogger(__name__)
 
+PARALLEL_UPDATES = 1
+
 
 async def async_setup_entry(
     hass: HomeAssistant,
@@ -31,7 +33,7 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up WaterCryst switches based on a config entry."""
-    data = hass.data[DOMAIN][config_entry.entry_id]
+    data = config_entry.runtime_data
     state_coordinator = data["state_coordinator"]
     client = data["client"]
     device_name = config_entry.data[CONF_DEVICE_NAME]
@@ -39,6 +41,7 @@ async def async_setup_entry(
     entities = [
         WaterCrystAbsenceModeSwitch(state_coordinator, client, device_name),
         WaterCrystWaterSupplySwitch(state_coordinator, client, device_name),
+        WaterCrystLeakageProtectionSwitch(state_coordinator, client, device_name),
     ]
 
     async_add_entities(entities)
@@ -47,19 +50,22 @@ async def async_setup_entry(
 class WaterCrystSwitchEntity(CoordinatorEntity, SwitchEntity):
     """Base WaterCryst switch entity."""
 
+    _attr_has_entity_name = True
+
     def __init__(self, coordinator, client: WaterCrystClient, device_name: str, switch_type: str):
         """Initialize the switch."""
         super().__init__(coordinator)
         self._client = client
         self._device_name = device_name
         self._switch_type = switch_type
-        self._attr_unique_id = f"{device_name}_{switch_type}"
+        self._attr_unique_id = f"{coordinator.config_entry.entry_id}_{switch_type}"
+        self._attr_translation_key = switch_type
 
     @property
     def device_info(self) -> DeviceInfo:
         """Return the device info."""
         return DeviceInfo(
-            identifiers={(DOMAIN, self._device_name)},
+            identifiers={(DOMAIN, self.coordinator.config_entry.entry_id)},
             name=self._device_name,
             manufacturer=MANUFACTURER,
             model=MODEL,
@@ -72,14 +78,13 @@ class WaterCrystAbsenceModeSwitch(WaterCrystSwitchEntity):
     def __init__(self, coordinator, client: WaterCrystClient, device_name: str):
         """Initialize the absence mode switch."""
         super().__init__(coordinator, client, device_name, "absence_mode")
-        self._attr_name = f"{device_name} Absence Mode"
         self._attr_icon = ICON_ABSENCE_MODE
 
     @property
     def is_on(self) -> Optional[bool]:
         """Return true if absence mode is enabled."""
-        water_protection = self.coordinator.data.get("waterProtection", {})
-        return water_protection.get("absenceModeEnabled", False)
+        water_protection = self.coordinator.data.get("waterProtection")
+        return water_protection.get("absenceModeEnabled") if water_protection else None
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         """Turn on absence mode."""
@@ -88,7 +93,7 @@ class WaterCrystAbsenceModeSwitch(WaterCrystSwitchEntity):
             # Request an immediate update
             await self.coordinator.async_request_refresh()
         except WaterCrystAPIError as err:
-            _LOGGER.error("Failed to enable absence mode: %s", err)
+            raise HomeAssistantError("Failed to enable absence mode") from err
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Turn off absence mode."""
@@ -97,7 +102,7 @@ class WaterCrystAbsenceModeSwitch(WaterCrystSwitchEntity):
             # Request an immediate update
             await self.coordinator.async_request_refresh()
         except WaterCrystAPIError as err:
-            _LOGGER.error("Failed to disable absence mode: %s", err)
+            raise HomeAssistantError("Failed to disable absence mode") from err
 
 
 class WaterCrystWaterSupplySwitch(WaterCrystSwitchEntity):
@@ -106,15 +111,14 @@ class WaterCrystWaterSupplySwitch(WaterCrystSwitchEntity):
     def __init__(self, coordinator, client: WaterCrystClient, device_name: str):
         """Initialize the water supply switch."""
         super().__init__(coordinator, client, device_name, "water_supply")
-        self._attr_name = f"{device_name} Water Supply"
         self._attr_icon = ICON_WATER_SUPPLY
 
     @property
     def is_on(self) -> Optional[bool]:
         """Return true if water supply is open."""
-        mode = self.coordinator.data.get("mode", {})
-        # Water supply is off if mode is "WO" (Water Off)
-        return mode.get("id") != "WO"
+        mode = self.coordinator.data.get("mode") or {}
+        mode_id = mode.get("id")
+        return mode_id != "WO" if mode_id else None
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         """Open water supply."""
@@ -123,7 +127,7 @@ class WaterCrystWaterSupplySwitch(WaterCrystSwitchEntity):
             # Request an immediate update
             await self.coordinator.async_request_refresh()
         except WaterCrystAPIError as err:
-            _LOGGER.error("Failed to open water supply: %s", err)
+            raise HomeAssistantError("Failed to open water supply") from err
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Close water supply."""
@@ -132,7 +136,7 @@ class WaterCrystWaterSupplySwitch(WaterCrystSwitchEntity):
             # Request an immediate update
             await self.coordinator.async_request_refresh()
         except WaterCrystAPIError as err:
-            _LOGGER.error("Failed to close water supply: %s", err)
+            raise HomeAssistantError("Failed to close water supply") from err
 
 
 class WaterCrystLeakageProtectionSwitch(WaterCrystSwitchEntity):
@@ -141,24 +145,14 @@ class WaterCrystLeakageProtectionSwitch(WaterCrystSwitchEntity):
     def __init__(self, coordinator, client: WaterCrystClient, device_name: str):
         """Initialize the leakage protection switch."""
         super().__init__(coordinator, client, device_name, "leakage_protection")
-        self._attr_name = f"{device_name} Leakage Protection"
         self._attr_icon = "mdi:shield-check"
 
     @property
     def is_on(self) -> Optional[bool]:
         """Return true if leakage protection is active."""
-        water_protection = self.coordinator.data.get("waterProtection", {})
-        pause_until = water_protection.get("pauseLeakageProtectionUntilUTC")
-        
-        if not pause_until:
-            return True  # Active if no pause time set
-        
-        # Check if pause time is in the past (protection is active)
-        pause_datetime = WaterCrystClient.parse_datetime(pause_until)
-        if pause_datetime:
-            return datetime.now(pause_datetime.tzinfo) > pause_datetime
-        
-        return True
+        return WaterCrystClient.leakage_protection_active(
+            self.coordinator.data.get("waterProtection")
+        )
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         """Activate leakage protection (unpause)."""
@@ -167,7 +161,7 @@ class WaterCrystLeakageProtectionSwitch(WaterCrystSwitchEntity):
             # Request an immediate update
             await self.coordinator.async_request_refresh()
         except WaterCrystAPIError as err:
-            _LOGGER.error("Failed to unpause leakage protection: %s", err)
+            raise HomeAssistantError("Failed to unpause leakage protection") from err
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Pause leakage protection for 60 minutes."""
@@ -177,7 +171,7 @@ class WaterCrystLeakageProtectionSwitch(WaterCrystSwitchEntity):
             # Request an immediate update
             await self.coordinator.async_request_refresh()
         except WaterCrystAPIError as err:
-            _LOGGER.error("Failed to pause leakage protection: %s", err)
+            raise HomeAssistantError("Failed to pause leakage protection") from err
 
     @property
     def extra_state_attributes(self):

@@ -5,9 +5,11 @@ import logging
 from typing import Any, Dict
 
 import voluptuous as vol
-from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.config_entries import ConfigEntryState
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import entity_registry as er
 
 from .api import WaterCrystAPIError
 from .const import DOMAIN
@@ -33,25 +35,32 @@ async def async_setup_services(hass: HomeAssistant) -> None:
         entity_ids = call.data["entity_id"]
         minutes = call.data["minutes"]
 
+        registry = er.async_get(hass)
+        entries = {}
         for entity_id in entity_ids:
-            # Find the integration entry for this entity
-            for entry_id, entry_data in hass.data[DOMAIN].items():
-                if entity_id.startswith(f"{DOMAIN}."):
-                    client = entry_data["client"]
-                    state_coordinator = entry_data["state_coordinator"]
-                    
-                    try:
-                        await client.pause_leakage_protection(minutes)
-                        await state_coordinator.async_request_refresh()
-                        _LOGGER.info(
-                            "Paused leakage protection for %d minutes via service call",
-                            minutes
-                        )
-                    except WaterCrystAPIError as err:
-                        _LOGGER.error(
-                            "Failed to pause leakage protection via service: %s", err
-                        )
-                    break
+            entity = registry.async_get(entity_id)
+            entry = (
+                hass.config_entries.async_get_entry(entity.config_entry_id)
+                if entity and entity.config_entry_id
+                else None
+            )
+            if (
+                entity is None
+                or entity.platform != DOMAIN
+                or entry is None
+                or entry.state is not ConfigEntryState.LOADED
+            ):
+                raise ServiceValidationError(
+                    f"Entity {entity_id} is not associated with a loaded WaterCryst device"
+                )
+            entries[entry.entry_id] = entry.runtime_data
+
+        for entry_data in entries.values():
+            try:
+                await entry_data["client"].pause_leakage_protection(minutes)
+                await entry_data["state_coordinator"].async_request_refresh()
+            except WaterCrystAPIError as err:
+                raise HomeAssistantError("Failed to pause leakage protection") from err
 
     # Register the service
     hass.services.async_register(
@@ -60,8 +69,3 @@ async def async_setup_services(hass: HomeAssistant) -> None:
         pause_leakage_protection,
         schema=PAUSE_LEAKAGE_PROTECTION_SCHEMA,
     )
-
-
-async def async_unload_services(hass: HomeAssistant) -> None:
-    """Unload services for WaterCryst integration."""
-    hass.services.async_remove(DOMAIN, SERVICE_PAUSE_LEAKAGE_PROTECTION)

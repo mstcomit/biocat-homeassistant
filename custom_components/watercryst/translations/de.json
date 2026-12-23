@@ -1,0 +1,79 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "WaterCryst BIOCAT einrichten",
+        "description": "Gib den API-Schlüssel deines BIOCAT-Geräts ein.",
+        "data": {
+          "api_key": "API-Schlüssel",
+          "device_name": "Gerätename"
+        }
+      },
+      "reauth_confirm": {
+        "title": "WaterCryst erneut verbinden",
+        "description": "Gib einen neuen API-Schlüssel für dasselbe BIOCAT-Gerät ein. Die API liefert keine Gerätekennung; prüfe daher, dass der Schlüssel zu diesem Gerät gehört.",
+        "data": {
+          "api_key": "API-Schlüssel"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Verbindung zur WaterCryst-API fehlgeschlagen",
+      "invalid_auth": "Ungültiger API-Schlüssel",
+      "unknown": "Ein unerwarteter Fehler ist aufgetreten"
+    },
+    "abort": {
+      "already_configured": "Dieser API-Schlüssel ist bereits eingerichtet"
+    }
+  },
+  "services": {
+    "pause_leakage_protection": {
+      "name": "Leckageschutz pausieren",
+      "description": "Pausiert den Leckageschutz für eine bestimmte Dauer.",
+      "fields": {
+        "entity_id": {
+          "name": "Entität",
+          "description": "Eine Entität des WaterCryst-Geräts."
+        },
+        "minutes": {
+          "name": "Minuten",
+          "description": "Dauer der Pause in Minuten."
+        }
+      }
+    }
+  },
+  "entity": {
+    "sensor": {
+      "mode": {"name": "Betriebsmodus"},
+      "ml_state": {"name": "Mikroleckage-Status"},
+      "water_temperature": {"name": "Wassertemperatur"},
+      "pressure": {"name": "Druck"},
+      "flow_rate": {"name": "Durchfluss"},
+      "last_tap_volume": {"name": "Letzte Entnahmemenge"},
+      "last_tap_duration": {"name": "Letzte Entnahmedauer"},
+      "daily_consumption": {"name": "Tagesverbrauch"},
+      "total_consumption": {"name": "Gesamtverbrauch"},
+      "event_title": {"name": "Ereignistitel"},
+      "event_description": {"name": "Ereignisbeschreibung"}
+    },
+    "binary_sensor": {
+      "online": {"name": "Online"},
+      "absence_mode": {"name": "Abwesenheitsmodus"},
+      "leakage_protection": {"name": "Leckageschutz"},
+      "water_supply": {"name": "Wasserversorgung"},
+      "error": {"name": "Fehler"},
+      "warning": {"name": "Warnung"},
+      "microleakage_detected": {"name": "Mikroleckage erkannt"}
+    },
+    "switch": {
+      "absence_mode": {"name": "Abwesenheitsmodus"},
+      "water_supply": {"name": "Wasserversorgung"},
+      "leakage_protection": {"name": "Leckageschutz"}
+    },
+    "button": {
+      "self_test": {"name": "Selbsttest"},
+      "microleakage_test": {"name": "Mikroleckage-Test"},
+      "acknowledge_event": {"name": "Ereignis bestätigen"}
+    }
+  }
+}

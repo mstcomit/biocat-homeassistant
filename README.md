@@ -12,10 +12,13 @@
 
 A comprehensive Home Assistant integration for WaterCryst BIOCAT water treatment and leakage protection systems. This integration provides complete control and monitoring of your BIOCAT device through the WaterCryst REST API.
 
+Requires Home Assistant **2026.11.0 or newer** and an enabled WaterCryst REST API key.
+This is an independent custom integration, not an official WaterCryst or Home Assistant product.
+
 ## Features
 
 ### 🌊 Complete Device Monitoring
-- Real-time water temperature, pressure, and flow rate monitoring
+- Water temperature, pressure, and flow rate monitoring
 - Water consumption tracking (daily and total)
 - Device operational status and mode tracking
 - Microleakage detection and measurement state
@@ -50,35 +53,19 @@ A comprehensive Home Assistant integration for WaterCryst BIOCAT water treatment
 5. Select **Integration** as the category
 6. Click **Add**
 7. Find "WaterCryst BIOCAT" in the list and click **Install**
-8. Restart Home Assistant
-9. Add the integration through the UI (Configuration → Integrations → Add Integration → WaterCryst BIOCAT)
+8. Restart Home Assistant if requested
+9. Add the integration under **Settings → Devices & services → Add integration → WaterCryst BIOCAT**
+
+[![Start setup](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=watercryst)
 
 ### Manual Installation
 
-1. Copy the `watercryst` folder to your `custom_components` directory:
-   ```
-   config/
-   └── custom_components/
-       └── watercryst/
-           ├── __init__.py
-           ├── api.py
-           ├── binary_sensor.py
-           ├── button.py
-           ├── config_flow.py
-           ├── const.py
-           ├── diagnostics.py
-           ├── manifest.json
-           ├── sensor.py
-           ├── services.py
-           ├── services.yaml
-           ├── switch.py
-           └── translations/
-               └── en.json
-   ```
+1. Copy the entire `custom_components/watercryst` folder, including its `brand`
+   and `translations` folders, into your Home Assistant `config/custom_components/` directory.
 
 2. Restart Home Assistant
 
-3. Add the integration through the UI (Configuration → Integrations → Add Integration → WaterCryst BIOCAT)
+3. Add the integration under **Settings → Devices & services → Add integration → WaterCryst BIOCAT**.
 
 ### HACS Installation (Future)
 
@@ -88,7 +75,7 @@ Once this integration is published to the default HACS repository, it will be av
 
 ### Initial Setup
 
-1. Navigate to **Configuration** → **Integrations**
+1. Navigate to **Settings → Devices & services**
 2. Click **Add Integration** and search for "WaterCryst BIOCAT"
 3. Enter your API credentials:
    - **API Key**: Your WaterCryst API key (obtain from https://app.watercryst.com/)
@@ -101,6 +88,19 @@ Once this integration is published to the default HACS repository, it will be av
 3. Open the **REST API** tab
 4. Click **Add** to generate an API key
 5. Copy the generated API key for use in Home Assistant
+
+The REST API does not expose a stable device identifier. The integration prevents
+adding the same API key twice, but cannot detect two different keys for the same
+device. If prompted to reauthenticate, verify that the replacement key belongs to
+the same BIOCAT device.
+
+State and consumption are polled every 60 seconds; direct measurements are
+polled every 30 seconds. Unsupported measurement or consumption endpoints are
+unavailable without disabling the rest of the integration.
+
+To remove the integration, remove each WaterCryst entry under **Settings →
+Devices & services**, then uninstall the repository from HACS or Marketplace
+(or remove the copied folder for a manual installation). Restart if prompted.
 
 ## Entities
 
@@ -121,6 +121,8 @@ The integration creates multiple types of entities to provide comprehensive cont
 | `sensor.{device}_microleakage_state` | Microleakage test state | - | - |
 | `sensor.{device}_event_title` | Current event title | - | - |
 | `sensor.{device}_event_description` | Current event description | - | - |
+
+Consumption sensors are available only when the device supports the corresponding API endpoint. Unsupported consumption endpoints leave their sensor unavailable without affecting other sensors.
 
 ### Binary Sensors
 
@@ -217,6 +219,7 @@ automation:
           message: "Microleakage detected on BIOCAT system"
           data:
             priority: high
+```
 
 ### Absence Mode Automation
 
@@ -271,8 +274,7 @@ automation:
    - **Solutions**:
      - Wait 2-3 minutes and try adding the integration again
      - Restart your BIOCAT device and wait for it to fully boot
-     - Use the diagnostic script: `./quick_fix.sh YOUR_API_KEY`
-     - The integration now has built-in retry logic to handle transient issues
+     - Check that the device and API endpoint are enabled
      - Check device logs in WaterCryst app for any errors
 
 2. **API Key Authentication Failed**
@@ -295,32 +297,21 @@ automation:
    - Reduce update frequency if experiencing rate limits
    - Multiple Home Assistant instances with same API key can cause issues
 
-### Diagnostic Tools
+### Diagnostics
 
-This integration includes diagnostic tools to help troubleshoot API issues:
+Download diagnostics from the integration's menu in Home Assistant. Diagnostics
+include coordinator status, but not API keys or raw device responses. Review
+diagnostic files and logs before sharing them.
 
-1. **Quick Fix Script**: `./quick_fix.sh YOUR_API_KEY`
-   - Basic connectivity and API testing
-   - Identifies empty response issues
-   - Provides immediate feedback
+The integration's original icon is stored in its `brand` folder. Home Assistant
+uses the icon as the logo when no separate logo exists. After installing or
+updating the integration, restart Home Assistant if requested and refresh the
+browser if an older image remains visible.
 
-2. **Detailed Debug Script**: `python3 debug_empty_response.py YOUR_API_KEY`
-   - Comprehensive API endpoint testing
-   - Retry mechanism testing
-   - Detailed response analysis
-
-3. **Built-in Retry Logic**: 
-   - The integration now automatically retries failed requests up to 3 times
-   - Uses exponential backoff (2, 4, 8 seconds) for network issues
-   - Handles empty responses gracefully during setup
-
-### Version 1.1.0+ Improvements
-
-- **Enhanced Error Handling**: Better detection and handling of empty API responses
-- **Retry Logic**: Automatic retries for transient issues with exponential backoff
-- **Improved Logging**: More detailed debug information for troubleshooting
-- **Resilient Setup**: Setup continues even if measurements endpoint fails
-- **Graceful Degradation**: Integration works with partial data when some endpoints fail
+Read requests retry temporary connection errors and empty responses. Control
+actions are not automatically retried because the device may have executed an
+action even when the response was lost. After a timeout, check the device state
+before trying again.
 
 ### API Limitations
 
@@ -342,11 +333,19 @@ For WaterCryst device issues:
 
 ## License
 
-This integration is licensed under the Apache 2.0 License.
+This integration is licensed under the MIT License.
 
 ## Contributing
 
 Contributions are welcome! Please feel free to submit pull requests or open issues for bugs and feature requests.
+
+For local tests, install `requirements_test.txt` in a Python 3.14 virtual
+environment and run `pytest`. CI tests the minimum supported Home Assistant
+version and a current release, alongside Hassfest and HACS validation.
+
+Releases use the checked-in integration folder; no ZIP asset is required.
+Update `VERSION` and `manifest.json` to the release version, run the checks,
+then publish a GitHub release with a matching tag and release notes.
 
 ## Links
 

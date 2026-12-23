@@ -1,12 +1,15 @@
 {
   "domain": "watercryst",
   "name": "WaterCryst BIOCAT",
+  "categories": ["water.water_treatment", "water.meters_leak_detection"],
   "codeowners": ["@mstcomit"],
   "config_flow": true,
+  "connectivity": ["cloud"],
   "dependencies": [],
   "documentation": "https://github.com/mstcomit/biocat-homeassistant",
+  "integration_type": "device",
   "iot_class": "cloud_polling",
   "issue_tracker": "https://github.com/mstcomit/biocat-homeassistant/issues",
-  "requirements": ["aiohttp>=3.8.0"],
-  "version": "0.2.1"
+  "requirements": [],
+  "version": "0.4.0"
 }

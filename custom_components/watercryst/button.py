@@ -7,6 +7,7 @@ from typing import Any
 from homeassistant.components.button import ButtonEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
@@ -24,6 +25,8 @@ from .const import (
 
 _LOGGER = logging.getLogger(__name__)
 
+PARALLEL_UPDATES = 1
+
 
 async def async_setup_entry(
     hass: HomeAssistant,
@@ -31,7 +34,7 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up WaterCryst buttons based on a config entry."""
-    data = hass.data[DOMAIN][config_entry.entry_id]
+    data = config_entry.runtime_data
     state_coordinator = data["state_coordinator"]
     client = data["client"]
     device_name = config_entry.data[CONF_DEVICE_NAME]
@@ -48,19 +51,22 @@ async def async_setup_entry(
 class WaterCrystButtonEntity(CoordinatorEntity, ButtonEntity):
     """Base WaterCryst button entity."""
 
+    _attr_has_entity_name = True
+
     def __init__(self, coordinator, client: WaterCrystClient, device_name: str, button_type: str):
         """Initialize the button."""
         super().__init__(coordinator)
         self._client = client
         self._device_name = device_name
         self._button_type = button_type
-        self._attr_unique_id = f"{device_name}_{button_type}"
+        self._attr_unique_id = f"{coordinator.config_entry.entry_id}_{button_type}"
+        self._attr_translation_key = button_type
 
     @property
     def device_info(self) -> DeviceInfo:
         """Return the device info."""
         return DeviceInfo(
-            identifiers={(DOMAIN, self._device_name)},
+            identifiers={(DOMAIN, self.coordinator.config_entry.entry_id)},
             name=self._device_name,
             manufacturer=MANUFACTURER,
             model=MODEL,
@@ -73,7 +79,6 @@ class WaterCrystSelfTestButton(WaterCrystButtonEntity):
     def __init__(self, coordinator, client: WaterCrystClient, device_name: str):
         """Initialize the self test button."""
         super().__init__(coordinator, client, device_name, "self_test")
-        self._attr_name = f"{device_name} Self Test"
         self._attr_icon = ICON_SELF_TEST
 
     async def async_press(self) -> None:
@@ -84,7 +89,7 @@ class WaterCrystSelfTestButton(WaterCrystButtonEntity):
             # Request an immediate update to reflect the new state
             await self.coordinator.async_request_refresh()
         except WaterCrystAPIError as err:
-            _LOGGER.error("Failed to start self test: %s", err)
+            raise HomeAssistantError("Failed to start self test") from err
 
     @property
     def available(self) -> bool:
@@ -109,7 +114,6 @@ class WaterCrystMicroleakageTestButton(WaterCrystButtonEntity):
     def __init__(self, coordinator, client: WaterCrystClient, device_name: str):
         """Initialize the microleakage test button."""
         super().__init__(coordinator, client, device_name, "microleakage_test")
-        self._attr_name = f"{device_name} Microleakage Test"
         self._attr_icon = ICON_MICROLEAKAGE
 
     async def async_press(self) -> None:
@@ -120,7 +124,7 @@ class WaterCrystMicroleakageTestButton(WaterCrystButtonEntity):
             # Request an immediate update to reflect the new state
             await self.coordinator.async_request_refresh()
         except WaterCrystAPIError as err:
-            _LOGGER.error("Failed to start microleakage measurement: %s", err)
+            raise HomeAssistantError("Failed to start microleakage measurement") from err
 
     @property
     def available(self) -> bool:
@@ -147,7 +151,6 @@ class WaterCrystAcknowledgeEventButton(WaterCrystButtonEntity):
     def __init__(self, coordinator, client: WaterCrystClient, device_name: str):
         """Initialize the acknowledge event button."""
         super().__init__(coordinator, client, device_name, "acknowledge_event")
-        self._attr_name = f"{device_name} Acknowledge Event"
         self._attr_icon = ICON_ACK_EVENT
 
     async def async_press(self) -> None:
@@ -158,7 +161,7 @@ class WaterCrystAcknowledgeEventButton(WaterCrystButtonEntity):
             # Request an immediate update to reflect the new state
             await self.coordinator.async_request_refresh()
         except WaterCrystAPIError as err:
-            _LOGGER.error("Failed to acknowledge event: %s", err)
+            raise HomeAssistantError("Failed to acknowledge event") from err
 
     @property
     def available(self) -> bool:

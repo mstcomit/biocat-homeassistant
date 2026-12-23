@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime
 from typing import Optional
 
 from homeassistant.components.binary_sensor import (
@@ -29,6 +28,8 @@ from .const import (
 
 _LOGGER = logging.getLogger(__name__)
 
+PARALLEL_UPDATES = 0
+
 
 async def async_setup_entry(
     hass: HomeAssistant,
@@ -36,7 +37,7 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up WaterCryst binary sensors based on a config entry."""
-    data = hass.data[DOMAIN][config_entry.entry_id]
+    data = config_entry.runtime_data
     state_coordinator = data["state_coordinator"]
     device_name = config_entry.data[CONF_DEVICE_NAME]
 
@@ -56,18 +57,21 @@ async def async_setup_entry(
 class WaterCrystBinarySensorEntity(CoordinatorEntity, BinarySensorEntity):
     """Base WaterCryst binary sensor entity."""
 
+    _attr_has_entity_name = True
+
     def __init__(self, coordinator, device_name: str, sensor_type: str):
         """Initialize the binary sensor."""
         super().__init__(coordinator)
         self._device_name = device_name
         self._sensor_type = sensor_type
-        self._attr_unique_id = f"{device_name}_{sensor_type}"
+        self._attr_unique_id = f"{coordinator.config_entry.entry_id}_{sensor_type}"
+        self._attr_translation_key = sensor_type
 
     @property
     def device_info(self) -> DeviceInfo:
         """Return the device info."""
         return DeviceInfo(
-            identifiers={(DOMAIN, self._device_name)},
+            identifiers={(DOMAIN, self.coordinator.config_entry.entry_id)},
             name=self._device_name,
             manufacturer=MANUFACTURER,
             model=MODEL,
@@ -80,13 +84,12 @@ class WaterCrystOnlineBinarySensor(WaterCrystBinarySensorEntity):
     def __init__(self, coordinator, device_name: str):
         """Initialize the online status sensor."""
         super().__init__(coordinator, device_name, "online")
-        self._attr_name = f"{device_name} Online"
         self._attr_device_class = BinarySensorDeviceClass.CONNECTIVITY
 
     @property
     def is_on(self) -> Optional[bool]:
         """Return true if the device is online."""
-        return self.coordinator.data.get("online", False)
+        return self.coordinator.data.get("online")
 
     @property
     def icon(self) -> str:
@@ -100,14 +103,13 @@ class WaterCrystAbsenceModeBinarySensor(WaterCrystBinarySensorEntity):
     def __init__(self, coordinator, device_name: str):
         """Initialize the absence mode sensor."""
         super().__init__(coordinator, device_name, "absence_mode")
-        self._attr_name = f"{device_name} Absence Mode"
         self._attr_icon = ICON_ABSENCE_MODE
 
     @property
     def is_on(self) -> Optional[bool]:
         """Return true if absence mode is enabled."""
-        water_protection = self.coordinator.data.get("waterProtection", {})
-        return water_protection.get("absenceModeEnabled", False)
+        water_protection = self.coordinator.data.get("waterProtection")
+        return water_protection.get("absenceModeEnabled") if water_protection else None
 
 
 class WaterCrystLeakageProtectionBinarySensor(WaterCrystBinarySensorEntity):
@@ -116,24 +118,14 @@ class WaterCrystLeakageProtectionBinarySensor(WaterCrystBinarySensorEntity):
     def __init__(self, coordinator, device_name: str):
         """Initialize the leakage protection sensor."""
         super().__init__(coordinator, device_name, "leakage_protection")
-        self._attr_name = f"{device_name} Leakage Protection"
         self._attr_icon = ICON_LEAKAGE_PROTECTION
 
     @property
     def is_on(self) -> Optional[bool]:
         """Return true if leakage protection is active."""
-        water_protection = self.coordinator.data.get("waterProtection", {})
-        pause_until = water_protection.get("pauseLeakageProtectionUntilUTC")
-        
-        if not pause_until:
-            return True  # Active if no pause time set
-        
-        # Check if pause time is in the past (protection is active)
-        pause_datetime = WaterCrystClient.parse_datetime(pause_until)
-        if pause_datetime:
-            return datetime.now(pause_datetime.tzinfo) > pause_datetime
-        
-        return True
+        return WaterCrystClient.leakage_protection_active(
+            self.coordinator.data.get("waterProtection")
+        )
 
 
 class WaterCrystWaterSupplyBinarySensor(WaterCrystBinarySensorEntity):
@@ -142,15 +134,14 @@ class WaterCrystWaterSupplyBinarySensor(WaterCrystBinarySensorEntity):
     def __init__(self, coordinator, device_name: str):
         """Initialize the water supply sensor."""
         super().__init__(coordinator, device_name, "water_supply")
-        self._attr_name = f"{device_name} Water Supply"
         self._attr_icon = "mdi:water-pump"
 
     @property
     def is_on(self) -> Optional[bool]:
         """Return true if water supply is open."""
-        mode = self.coordinator.data.get("mode", {})
-        # Water supply is off if mode is "WO" (Water Off)
-        return mode.get("id") != "WO"
+        mode = self.coordinator.data.get("mode") or {}
+        mode_id = mode.get("id")
+        return mode_id != "WO" if mode_id else None
 
 
 class WaterCrystErrorBinarySensor(WaterCrystBinarySensorEntity):
@@ -159,7 +150,6 @@ class WaterCrystErrorBinarySensor(WaterCrystBinarySensorEntity):
     def __init__(self, coordinator, device_name: str):
         """Initialize the error status sensor."""
         super().__init__(coordinator, device_name, "error")
-        self._attr_name = f"{device_name} Error"
         self._attr_device_class = BinarySensorDeviceClass.PROBLEM
         self._attr_icon = "mdi:alert-circle"
 
@@ -189,7 +179,6 @@ class WaterCrystWarningBinarySensor(WaterCrystBinarySensorEntity):
     def __init__(self, coordinator, device_name: str):
         """Initialize the warning status sensor."""
         super().__init__(coordinator, device_name, "warning")
-        self._attr_name = f"{device_name} Warning"
         self._attr_device_class = BinarySensorDeviceClass.PROBLEM
         self._attr_icon = "mdi:alert"
 
@@ -219,7 +208,6 @@ class WaterCrystMicroleakageDetectedBinarySensor(WaterCrystBinarySensorEntity):
     def __init__(self, coordinator, device_name: str):
         """Initialize the microleakage detection sensor."""
         super().__init__(coordinator, device_name, "microleakage_detected")
-        self._attr_name = f"{device_name} Microleakage Detected"
         self._attr_device_class = BinarySensorDeviceClass.PROBLEM
         self._attr_icon = "mdi:leak"
 

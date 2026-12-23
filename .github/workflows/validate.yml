@@ -5,10 +5,37 @@ on:
   pull_request:
   schedule:
     - cron: "0 0 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
-  validate:
+  hassfest:
     runs-on: "ubuntu-latest"
     steps:
-      - uses: "actions/checkout@v3"
+      - uses: "actions/checkout@v4"
       - uses: home-assistant/actions/hassfest@master
+  hacs:
+    runs-on: "ubuntu-latest"
+    steps:
+      - uses: hacs/action@main
+        with:
+          category: integration
+          comment: "false"
+  tests:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - homeassistant: "2026.11.0"
+            habluetooth: "7.1.2"
+          - homeassistant: "2026.12.3"
+            habluetooth: "7.2.1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - run: pip install "pytest-homeassistant==${{ matrix.homeassistant }}" "habluetooth==${{ matrix.habluetooth }}"
+      - run: pytest
