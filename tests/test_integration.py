@@ -179,7 +179,8 @@ async def test_same_device_name_creates_separate_devices(hass, clients):
     )
 
 
-async def test_missing_protection_data_does_not_report_safe_state(hass, clients):
+@pytest.mark.parametrize("data", [{"online": True}, {"online": True, "waterProtection": {}}])
+async def test_missing_protection_data_does_not_report_safe_state(hass, clients, data):
     """Missing protection data is unknown, rather than an assumed safe state."""
     entry = MockConfigEntry(
         domain="watercryst", version=2, unique_id="device",
@@ -188,7 +189,7 @@ async def test_missing_protection_data_does_not_report_safe_state(hass, clients)
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
     coordinator = entry.runtime_data["state_coordinator"]
-    coordinator.async_set_updated_data({"online": True})
+    coordinator.async_set_updated_data(data)
     await hass.async_block_till_done()
     registry = er.async_get(hass)
     for domain, key in (
@@ -199,6 +200,35 @@ async def test_missing_protection_data_does_not_report_safe_state(hass, clients)
     ):
         entity_id = registry.async_get_entity_id(domain, "watercryst", f"{entry.entry_id}_{key}")
         assert hass.states.get(entity_id).state == "unknown"
+
+
+async def test_leakage_protection_switch_updates_when_paused(hass, clients):
+    """A paused switch reports its state and pause attributes."""
+    entry = MockConfigEntry(
+        domain="watercryst", version=2, unique_id="device",
+        data={"api_key": "key", "device_name": "Kitchen"},
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    coordinator = entry.runtime_data["state_coordinator"]
+    entity_id = er.async_get(hass).async_get_entity_id(
+        "switch", "watercryst", f"{entry.entry_id}_leakage_protection"
+    )
+    coordinator.async_set_updated_data(
+        {"online": True, "waterProtection": {"absenceModeEnabled": False}}
+    )
+    await hass.async_block_till_done()
+    assert hass.states.get(entity_id).state == "on"
+
+    pause_until = "2999-01-01T00:00:00Z"
+    coordinator.async_set_updated_data(
+        {"online": True, "waterProtection": {"pauseLeakageProtectionUntilUTC": pause_until}}
+    )
+    await hass.async_block_till_done()
+    state = hass.states.get(entity_id)
+    assert state.state == "off"
+    assert state.attributes["paused_until"] == pause_until
+    assert state.attributes["is_paused"] is True
 
 
 async def test_home_assistant_serves_local_brand_with_logo_fallback(hass, clients):

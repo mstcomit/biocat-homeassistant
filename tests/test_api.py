@@ -41,7 +41,8 @@ async def test_action_timeout_is_not_retried():
     ("data", "expected"),
     [
         (None, None),
-        ({}, True),
+        ({}, None),
+        ({"absenceModeEnabled": False}, True),
         ({"pauseLeakageProtectionUntilUTC": "invalid"}, None),
         ({"pauseLeakageProtectionUntilUTC": "2999-01-01T00:00:00Z"}, False),
         ({"pauseLeakageProtectionUntilUTC": "2000-01-01T00:00:00Z"}, True),

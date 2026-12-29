@@ -347,7 +347,7 @@ class WaterCrystClient:
     @staticmethod
     def leakage_protection_active(water_protection: Optional[Dict[str, Any]]) -> Optional[bool]:
         """Return the protection state, or None when the state is unknown."""
-        if water_protection is None:
+        if not water_protection:
             return None
         pause_until = water_protection.get("pauseLeakageProtectionUntilUTC")
         if not pause_until:
